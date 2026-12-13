@@ -1,0 +1,132 @@
+"use client";
+
+import { AssetRecordType, type Editor, type TLAssetId } from "tldraw";
+import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+
+const MAX_IMAGE_WIDTH = 1600;
+const PAGE_GAP = 80;
+
+export interface MaterialProgress {
+  stage: "reading" | "rendering" | "uploading" | "placing";
+  current: number;
+  total: number;
+  label: string;
+}
+
+interface MaterialPage {
+  blob: Blob;
+  width: number;
+  height: number;
+  mimeType: "image/png" | "image/jpeg";
+  name: string;
+}
+
+export interface PlaceMaterialOptions {
+  bucket: string;
+  supabaseConfigured: boolean;
+  onProgress?: (progress: MaterialProgress) => void;
+}
+
+function isPdf(file: File) {
+  return file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read material."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function imageFileToPage(file: File): Promise<MaterialPage> {
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const scale = Math.min(1, MAX_IMAGE_WIDTH / image.naturalWidth);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    canvas.getContext("2d")?.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((value) =>
+        value ? resolve(value) : reject(new Error("Could not prepare image.")),
+        "image/png"
+      )
+    );
+    return { blob, width: canvas.width, height: canvas.height, mimeType: "image/png", name: file.name };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function pdfToPages(file: File, onProgress?: PlaceMaterialOptions["onProgress"]): Promise<MaterialPage[]> {
+  const pdfjs = await import("pdfjs-dist");
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+    "pdfjs-dist/build/pdf.worker.min.mjs",
+    import.meta.url
+  ).toString();
+  const documentProxy = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+  const pages: MaterialPage[] = [];
+
+  for (let index = 1; index <= documentProxy.numPages; index += 1) {
+    onProgress?.({ stage: "rendering", current: index, total: documentProxy.numPages, label: `Rendering page ${index} of ${documentProxy.numPages}` });
+    const page = await documentProxy.getPage(index);
+    const baseViewport = page.getViewport({ scale: 1 });
+    const scale = Math.min(2, MAX_IMAGE_WIDTH / baseViewport.width);
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    await page.render({ canvas, viewport }).promise;
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((value) => value ? resolve(value) : reject(new Error(`Could not render page ${index}.`)), "image/png")
+    );
+    pages.push({ blob, width: canvas.width, height: canvas.height, mimeType: "image/png", name: `${file.name}-page-${index}.png` });
+  }
+  return pages;
+}
+
+async function getPages(file: File, onProgress?: PlaceMaterialOptions["onProgress"]): Promise<MaterialPage[]> {
+  onProgress?.({ stage: "reading", current: 0, total: 1, label: "Reading material..." });
+  return isPdf(file) ? pdfToPages(file, onProgress) : [await imageFileToPage(file)];
+}
+
+async function uploadOrEncode(page: MaterialPage, index: number, fileName: string, options: PlaceMaterialOptions): Promise<string> {
+  const supabase = options.supabaseConfigured ? getSupabaseBrowserClient() : null;
+  if (!supabase) return blobToDataUrl(page.blob);
+
+  const path = `${crypto.randomUUID()}-${index}-${page.name.replace(/[^a-z0-9._-]/gi, "_")}`;
+  const { error } = await supabase.storage.from(options.bucket).upload(path, page.blob, { contentType: page.mimeType, upsert: false });
+  if (error) throw new Error(`Upload failed for ${fileName}: ${error.message}`);
+  const { data } = supabase.storage.from(options.bucket).getPublicUrl(path);
+  return data.publicUrl;
+}
+
+export async function placeMaterialOnBoard(editor: Editor, file: File, options: PlaceMaterialOptions): Promise<number> {
+  const pages = await getPages(file, options.onProgress);
+  const urls: string[] = [];
+  for (let index = 0; index < pages.length; index += 1) {
+    options.onProgress?.({ stage: "uploading", current: index + 1, total: pages.length, label: options.supabaseConfigured ? `Uploading page ${index + 1} of ${pages.length}` : `Preparing page ${index + 1} of ${pages.length}` });
+    urls.push(await uploadOrEncode(pages[index], index, file.name, options));
+  }
+
+  const pageWidth = Math.max(...pages.map((page) => page.width));
+  let y = 120;
+  const shapeIds = [] as Array<ReturnType<Editor["createShape"]>["id"]>;
+  pages.forEach((page, index) => {
+    const width = Math.min(page.width, pageWidth);
+    const height = page.height * (width / page.width);
+    const assetId: TLAssetId = AssetRecordType.createId();
+    editor.createAssets([{ id: assetId, typeName: "asset", type: "image", props: { name: page.name, src: urls[index], w: width, h: height, mimeType: page.mimeType, isAnimated: false }, meta: {} }]);
+    const shape = editor.createShape({ type: "image", x: 120, y, isLocked: true, props: { assetId, w: width, h: height } });
+    shapeIds.push(shape.id);
+    y += height + PAGE_GAP;
+  });
+  options.onProgress?.({ stage: "placing", current: pages.length, total: pages.length, label: "Placing worksheet on the board..." });
+  editor.zoomToFit({ animation: { duration: 500 } });
+  return pages.length;
+}
