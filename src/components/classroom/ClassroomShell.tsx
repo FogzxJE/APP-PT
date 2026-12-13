@@ -187,7 +187,7 @@ export function ClassroomShell({
   return (
     <div className="h-screen h-dvh w-screen overflow-hidden flex flex-col lg:flex-row classroom-viewport bg-slate-100 select-none">
       {/* Left Panel: 75% width on desktop, top 70% height on tablet/mobile */}
-      <main className="w-full h-[70dvh] lg:h-full lg:w-3/4 min-w-0 min-h-0 flex flex-col">
+      <main className="w-full h-[60dvh] lg:h-full lg:w-3/4 min-w-0 min-h-0 flex flex-col">
         <WhiteboardStage
           roomId={roomId}
           participant={participant}
@@ -204,7 +204,7 @@ export function ClassroomShell({
       {/* Right Sidebar: 25% width on desktop, bottom 30% height on tablet/mobile */}
       <aside
         aria-label="Video and classroom controls"
-        className="w-full h-[30dvh] lg:h-full lg:w-1/4 min-w-0 min-h-0 bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col overflow-y-auto"
+        className="w-full h-[40dvh] lg:h-full lg:w-1/4 min-w-0 min-h-0 bg-white border-t lg:border-t-0 lg:border-l border-slate-200 flex flex-col overflow-y-auto overscroll-contain"
       >
         <VideoSidebar
           participant={participant}
@@ -228,6 +228,7 @@ export function ClassroomShell({
             lastQueuedFileName={lastQueuedFileName}
             progressLabel={materialError ?? materialProgress?.label}
             isUploading={Boolean(materialProgress && materialProgress.stage !== "placing")}
+            uploadError={materialError}
           />
         )}
       </aside>

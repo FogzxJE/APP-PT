@@ -14,6 +14,7 @@ interface TeacherMaterialsPanelProps {
   lastQueuedFileName?: string | null;
   progressLabel?: string | null;
   isUploading?: boolean;
+  uploadError?: string | null;
 }
 
 const ACCEPTED_TYPES = new Set([
@@ -34,6 +35,7 @@ export function TeacherMaterialsPanel({
   lastQueuedFileName,
   progressLabel,
   isUploading = false,
+  uploadError,
 }: TeacherMaterialsPanelProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -127,6 +129,12 @@ export function TeacherMaterialsPanel({
             </button>
           </div>
         </div>
+
+        {uploadError && (
+          <p role="alert" className="text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-2.5 py-2 break-words">
+            {uploadError}
+          </p>
+        )}
 
         {errorMessage && (
           <p
